@@ -179,6 +179,11 @@ func (server *Server) UpdateSheet(c *gin.Context) {
 		newPath = path.Join(uploadDir, newSafeName+".pdf")
 	}
 
+	// Set when the old uploaded file should be removed. The removal happens only
+	// after the DB commit succeeds, so a failed update never leaves the record
+	// pointing at a deleted file.
+	removeOldFile := false
+
 	// 1. If a new file is uploaded, use it
 	if uploadForm.File != nil && uploadForm.File.Filename != "" {
 		theFile, err := uploadForm.File.Open()
@@ -193,6 +198,7 @@ func (server *Server) UpdateSheet(c *gin.Context) {
 			utils.DoError(c, http.StatusInternalServerError, err)
 			return
 		}
+		removeOldFile = oldSheet.Source == "uploaded" && oldPath != newPath
 	} else if newPath != oldPath {
 		// 2. If no new file but path changed (rename/re-composer/synced-to-uploaded)
 		if _, err := os.Stat(oldPath); err == nil {
@@ -203,7 +209,7 @@ func (server *Server) UpdateSheet(c *gin.Context) {
 			if err != nil {
 				fmt.Printf("Warning: Failed to copy file from %s to %s: %v\n", oldPath, newPath, err)
 			} else if oldSheet.Source == "uploaded" && oldPath != newPath {
-				_ = os.Remove(oldPath)
+				removeOldFile = true
 			}
 		}
 	}
@@ -258,6 +264,10 @@ func (server *Server) UpdateSheet(c *gin.Context) {
 	if err := tx.Commit().Error; err != nil {
 		utils.DoError(c, http.StatusInternalServerError, err)
 		return
+	}
+
+	if removeOldFile {
+		_ = os.Remove(oldPath)
 	}
 
 	// Regenerate thumbnail if file changed or renamed
